@@ -19,6 +19,7 @@ libc = "0.2"
 
 [features]
 default = []
+openmp = []
 
 [lib]
 name = "rsraw_sys"

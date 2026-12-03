@@ -1,9 +1,62 @@
-use std::{env, fs, path::Path};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 fn main() {
     let dir = env::var_os("OUT_DIR").unwrap();
     bindings(&dir);
     build(&dir);
+}
+
+// Recursively collect every .cpp file under `dir` into `out`.
+fn collect_cpp(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_cpp(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "cpp") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Adds the OpenMP compile flags and returns the `cargo:` link directives.
+/// The caller must print them *after* `compile()`, so that the OpenMP runtime
+/// comes after `libraw` on the linker command line.
+fn enable_openmp(libraw: &mut cc::Build) -> Vec<String> {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    println!("cargo:rerun-if-env-changed=LIBOMP_PREFIX");
+    match target_os.as_str() {
+        "macos" => {
+            let prefix = env::var("LIBOMP_PREFIX")
+                .ok()
+                .or_else(|| {["/opt/homebrew/opt/libomp", "/usr/local/opt/libomp"]
+                    .into_iter()
+                    .find(|p| Path::new(p).exists())
+                    .map(String::from)
+                })
+                .expect("libomp not found: set LIBOMP_PREFIX or install libomp with 'brew install libomp'");
+            libraw.flag("-Xpreprocessor").flag("-fopenmp");
+            libraw.include(format!("{prefix}/include"));
+            libraw.define("LIBRAW_FORCE_OPENMP", None);
+            vec![
+                format!("cargo:rustc-link-search=native={prefix}/lib"),
+                "cargo:rustc-link-lib=omp".to_string(),
+            ]
+        }
+        "linux" => {
+            libraw.flag("-fopenmp");
+            let lib = if libraw.get_compiler().is_like_clang() { "omp" } else { "gomp" };
+            vec![format!("cargo:rustc-link-lib={lib}")]
+        }
+        "android" => {
+            libraw.flag("-fopenmp").flag("-static-openmp");
+            vec!["cargo:rustc-link-lib=static=omp".to_string()]
+        }
+        other => panic!("the `openmp` feature is not supported on target OS `{other}`"),
+    }
 }
 
 fn build(out_dir: impl AsRef<Path>) {
@@ -16,91 +69,20 @@ fn build(out_dir: impl AsRef<Path>) {
     libraw.cpp(true);
     libraw.include("LibRaw/");
 
-    libraw.file("LibRaw/src/decoders/canon_600.cpp");
-    libraw.file("LibRaw/src/decoders/crx.cpp");
-    libraw.file("LibRaw/src/decoders/decoders_dcraw.cpp");
-    libraw.file("LibRaw/src/decoders/decoders_libraw.cpp");
-    libraw.file("LibRaw/src/decoders/decoders_libraw_dcrdefs.cpp");
-    libraw.file("LibRaw/src/decoders/dng.cpp");
-    libraw.file("LibRaw/src/decoders/fp_dng.cpp");
-    libraw.file("LibRaw/src/decoders/fuji_compressed.cpp");
-    libraw.file("LibRaw/src/decoders/generic.cpp");
-    libraw.file("LibRaw/src/decoders/kodak_decoders.cpp");
-    libraw.file("LibRaw/src/decoders/nikonhe.cpp");
-    libraw.file("LibRaw/src/decoders/olympus14.cpp");
-    libraw.file("LibRaw/src/decoders/pana8.cpp");
-    libraw.file("LibRaw/src/decoders/sony_arw6.cpp");
-    libraw.file("LibRaw/src/decoders/sonycc.cpp");
-    libraw.file("LibRaw/src/decompressors/losslessjpeg.cpp");
-    libraw.file("LibRaw/src/decoders/load_mfbacks.cpp");
-    libraw.file("LibRaw/src/decoders/smal.cpp");
-    libraw.file("LibRaw/src/decoders/unpack.cpp");
-    libraw.file("LibRaw/src/decoders/unpack_thumb.cpp");
-    libraw.file("LibRaw/src/demosaic/aahd_demosaic.cpp");
-    libraw.file("LibRaw/src/demosaic/ahd_demosaic.cpp");
-    libraw.file("LibRaw/src/demosaic/dcb_demosaic.cpp");
-    libraw.file("LibRaw/src/demosaic/dht_demosaic.cpp");
-    libraw.file("LibRaw/src/demosaic/misc_demosaic.cpp");
-    libraw.file("LibRaw/src/demosaic/xtrans_demosaic.cpp");
-    libraw.file("LibRaw/src/integration/dngsdk_glue.cpp");
-    libraw.file("LibRaw/src/integration/rawspeed_glue.cpp");
-    libraw.file("LibRaw/src/metadata/adobepano.cpp");
-    libraw.file("LibRaw/src/metadata/canon.cpp");
-    libraw.file("LibRaw/src/metadata/ciff.cpp");
-    libraw.file("LibRaw/src/metadata/cr3_parser.cpp");
-    libraw.file("LibRaw/src/metadata/epson.cpp");
-    libraw.file("LibRaw/src/metadata/exif_gps.cpp");
-    libraw.file("LibRaw/src/metadata/fuji.cpp");
-    libraw.file("LibRaw/src/metadata/hasselblad_model.cpp");
-    libraw.file("LibRaw/src/metadata/identify.cpp");
-    libraw.file("LibRaw/src/metadata/identify_tools.cpp");
-    libraw.file("LibRaw/src/metadata/kodak.cpp");
-    libraw.file("LibRaw/src/metadata/leica.cpp");
-    libraw.file("LibRaw/src/metadata/makernotes.cpp");
-    libraw.file("LibRaw/src/metadata/mediumformat.cpp");
-    libraw.file("LibRaw/src/metadata/minolta.cpp");
-    libraw.file("LibRaw/src/metadata/misc_parsers.cpp");
-    libraw.file("LibRaw/src/metadata/nikon.cpp");
-    libraw.file("LibRaw/src/metadata/normalize_model.cpp");
-    libraw.file("LibRaw/src/metadata/olympus.cpp");
-    libraw.file("LibRaw/src/metadata/p1.cpp");
-    libraw.file("LibRaw/src/metadata/pentax.cpp");
-    libraw.file("LibRaw/src/metadata/samsung.cpp");
-    libraw.file("LibRaw/src/metadata/sony.cpp");
-    libraw.file("LibRaw/src/metadata/tiff.cpp");
-    libraw.file("LibRaw/src/postprocessing/aspect_ratio.cpp");
-    libraw.file("LibRaw/src/postprocessing/dcraw_process.cpp");
-    libraw.file("LibRaw/src/postprocessing/mem_image.cpp");
-    libraw.file("LibRaw/src/postprocessing/postprocessing_aux.cpp");
-    //libraw.file("LibRaw/src/postprocessing/postprocessing_ph.cpp");
-    libraw.file("LibRaw/src/postprocessing/postprocessing_utils.cpp");
-    libraw.file("LibRaw/src/postprocessing/postprocessing_utils_dcrdefs.cpp");
-    libraw.file("LibRaw/src/preprocessing/ext_preprocess.cpp");
-    //libraw.file("LibRaw/src/preprocessing/preprocessing_ph.cpp");
-    libraw.file("LibRaw/src/preprocessing/raw2image.cpp");
-    libraw.file("LibRaw/src/preprocessing/subtract_black.cpp");
-    libraw.file("LibRaw/src/tables/cameralist.cpp");
-    libraw.file("LibRaw/src/tables/colorconst.cpp");
-    libraw.file("LibRaw/src/tables/colordata.cpp");
-    libraw.file("LibRaw/src/tables/wblists.cpp");
-    libraw.file("LibRaw/src/utils/curves.cpp");
-    libraw.file("LibRaw/src/utils/decoder_info.cpp");
-    libraw.file("LibRaw/src/utils/init_close_utils.cpp");
-    libraw.file("LibRaw/src/utils/open.cpp");
-    libraw.file("LibRaw/src/utils/phaseone_processing.cpp");
-    libraw.file("LibRaw/src/utils/read_utils.cpp");
-    libraw.file("LibRaw/src/utils/thumb_utils.cpp");
-    libraw.file("LibRaw/src/utils/utils_dcraw.cpp");
-    libraw.file("LibRaw/src/utils/utils_libraw.cpp");
-    libraw.file("LibRaw/src/write/apply_profile.cpp");
-    libraw.file("LibRaw/src/write/file_write.cpp");
-    libraw.file("LibRaw/src/write/tiff_writer.cpp");
-    //libraw.file("LibRaw/src/write/write_ph.cpp");
-    libraw.file("LibRaw/src/x3f/x3f_parse_process.cpp");
-    libraw.file("LibRaw/src/x3f/x3f_utils_patched.cpp");
-    libraw.file("LibRaw/src/libraw_c_api.cpp");
-    // libraw.file("LibRaw/src/libraw_cxx.cpp");
-    libraw.file("LibRaw/src/libraw_datastream.cpp");
+    // Phase One-specific sources are not built (they need the proprietary
+    // Phase One add-on code).
+    const EXCLUDED: &[&str] = &["postprocessing_ph.cpp", "preprocessing_ph.cpp", "write_ph.cpp"];
+
+    let mut sources = Vec::new();
+    collect_cpp(Path::new("LibRaw/src"), &mut sources).expect("Couldn't scan LibRaw/src");
+    sources.sort(); // deterministic build order
+    for path in sources {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        if !EXCLUDED.contains(&name) {
+            libraw.file(&path);
+        }
+    }
+    println!("cargo:rerun-if-changed=LibRaw/src");
 
     libraw.warnings(false);
     libraw.extra_warnings(false);
@@ -108,6 +90,12 @@ fn build(out_dir: impl AsRef<Path>) {
     libraw.flag_if_supported("-Wno-format-truncation");
     libraw.flag_if_supported("-Wno-unused-result");
     libraw.flag_if_supported("-Wno-format-overflow");
+
+    let openmp_link = if env::var_os("CARGO_FEATURE_OPENMP").is_some() {
+        enable_openmp(&mut libraw)
+    } else {
+        Vec::new()
+    };
 
     // thread safety
     libraw.flag("-pthread");
@@ -118,6 +106,11 @@ fn build(out_dir: impl AsRef<Path>) {
         out_dir.as_ref().join("lib").display()
     );
     println!("cargo:rustc-link-lib=static=raw");
+
+    // OpenMP runtime goes after libraw (see `enable_openmp`).
+    for directive in openmp_link {
+        println!("{directive}");
+    }
 }
 
 fn bindings(out_dir: impl AsRef<Path>) {
