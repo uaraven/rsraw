@@ -14,6 +14,34 @@ pub type BitDepth = u32;
 pub const BIT_DEPTH_8: BitDepth = 8;
 pub const BIT_DEPTH_16: BitDepth = 16;
 
+/// Demosaicing algorithm, roughly ordered from fastest to highest quality.
+///
+/// Only algorithms available in the free LibRaw build are listed (the GPL
+/// demosaic packs are not compiled in). On X-Trans sensors `Linear` and `Vng`
+/// behave as usual, `Ppg` selects 1-pass Markesteijn, and anything higher
+/// (including `Auto`) selects 3-pass Markesteijn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(i32)]
+pub enum Demosaic {
+    /// LibRaw's default: AHD (Bayer) or 3-pass Markesteijn (X-Trans).
+    #[default]
+    Auto = -1,
+    /// Bilinear interpolation. Fastest, lowest quality.
+    Linear = 0,
+    /// Variable Number of Gradients.
+    Vng = 1,
+    /// Patterned Pixel Grouping.
+    Ppg = 2,
+    /// Adaptive Homogeneity-Directed.
+    Ahd = 3,
+    /// DCB.
+    Dcb = 4,
+    /// DHT.
+    Dht = 11,
+    /// Modified AHD.
+    Aahd = 12,
+}
+
 pub struct RawImage {
     raw_data: *mut sys::libraw_data_t,
 }
@@ -25,10 +53,19 @@ unsafe impl Send for RawImage {}
 impl RawImage {
     pub fn open(buf: &[u8]) -> Result<Self> {
         let raw_data = unsafe { sys::libraw_init(0) };
+        if raw_data.is_null() {
+            return Err(Error::UnsufficientMemory);
+        }
+        // Wrap right away so `Drop` releases the LibRaw context if opening fails.
+        let mut image = Self { raw_data };
+        image.open_buffer(buf)?;
+        Ok(image)
+    }
+
+    fn open_buffer(&mut self, buf: &[u8]) -> Result<()> {
         Error::check(unsafe {
-            sys::libraw_open_buffer(raw_data, buf.as_ptr() as *const _, buf.len())
-        })?;
-        Ok(Self { raw_data })
+            sys::libraw_open_buffer(self.raw_data, buf.as_ptr() as *const _, buf.len())
+        })
     }
 
     pub fn unpack(&mut self) -> Result<()> {
@@ -70,6 +107,14 @@ impl RawImage {
             // It might be `self.inner`, `self.libraw_data`, or `self.ptr`.
             // We access the `params` struct and flip the `half_size` integer.
             (*self.raw_data).params.half_size = if enable { 1 } else { 0 };
+        }
+    }
+
+    /// Selects the demosaicing algorithm used by [`process`](Self::process).
+    /// Must be called before `process()`. Ignored when half-size output is enabled.
+    pub fn set_demosaic(&mut self, demosaic: Demosaic) {
+        unsafe {
+            (*self.raw_data).params.user_qual = demosaic as i32;
         }
     }
 
@@ -410,6 +455,38 @@ mod tests {
             assert!(!raw_image.raw_data.is_null());
             let full_info = raw_image.full_info();
             assert_eq!(full_info, expected);
+        }
+    }
+
+    #[test]
+    fn open_invalid_buffer_fails_cleanly() {
+        let err = RawImage::open(&[0u8; 64]).err().expect("must fail");
+        assert!(
+            matches!(err, Error::FileUnsupported | Error::Data),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn demosaic_algorithms_produce_output() {
+        let path = get_test_assets_path().join("test-z8.NEF");
+        let data = std::fs::read(path).unwrap();
+        for demosaic in [
+            Demosaic::Linear,
+            Demosaic::Vng,
+            Demosaic::Ppg,
+            Demosaic::Ahd,
+        ] {
+            let mut raw_image = RawImage::open(&data).expect("opened");
+            raw_image.set_half_size(false);
+            raw_image.set_demosaic(demosaic);
+            raw_image.unpack().expect("unpacked");
+            let image = raw_image.process::<BIT_DEPTH_8>().expect("decoded");
+            assert_eq!(
+                (image.width(), image.height()),
+                (8280, 5520),
+                "{demosaic:?}"
+            );
         }
     }
 
